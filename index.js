@@ -1,1025 +1,373 @@
-"use strict";
-var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    var desc = Object.getOwnPropertyDescriptor(m, k);
-    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
-      desc = { enumerable: true, get: function() { return m[k]; } };
-    }
-    Object.defineProperty(o, k2, desc);
-}) : (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    o[k2] = m[k];
-}));
-var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
-    Object.defineProperty(o, "default", { enumerable: true, value: v });
-}) : function(o, v) {
-    o["default"] = v;
-});
-var __importStar = (this && this.__importStar) || function (mod) {
-    if (mod && mod.__esModule) return mod;
-    var result = {};
-    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
-    __setModuleDefault(result, mod);
-    return result;
-};
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
-Object.defineProperty(exports, "__esModule", { value: true });
-const baileys_1 = __importStar(require("@whiskeysockets/baileys"));
-const logger_1 = __importDefault(require("@whiskeysockets/baileys/lib/Utils/logger"));
-const logger = logger_1.default.child({});
-logger.level = 'silent';
+const {
+  default: toxicConnect,
+  useMultiFileAuthState,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+  makeInMemoryStore,
+  downloadContentFromMessage,
+  jidDecode,
+  proto,
+  getContentType,
+} = require("baileys-pro");
+
 const pino = require("pino");
-const boom_1 = require("@hapi/boom");
-const conf = require("./set");
+const { Boom } = require("@hapi/boom");
+const fs = require("fs");
+const FileType = require("file-type");
+const { exec, spawn, execSync } = require("child_process");
 const axios = require("axios");
-let fs = require("fs-extra");
-let path = require("path");
-const FileType = require('file-type');
-const { Sticker, createSticker, StickerTypes } = require('wa-sticker-formatter');
-const { verifierEtatJid, recupererActionJid } = require("./bdd/antilien");
-const { atbverifierEtatJid, atbrecupererActionJid } = require("./bdd/antibot");
-let evt = require(__dirname + "/framework/zokou");
-const { isUserBanned, addUserToBanList, removeUserFromBanList } = require("./bdd/banUser");
-const { addGroupToBanList, isGroupBanned, removeGroupFromBanList } = require("./bdd/banGroup");
-const { isGroupOnlyAdmin, addGroupToOnlyAdminList, removeGroupFromOnlyAdminList } = require("./bdd/onlyAdmin");
-let { reagir } = require(__dirname + "/framework/app");
-var session = conf.session.replace(/Zeze-MD-WHATSAPP-BOT;;;=>/g, "");
-const prefixe = conf.PREFIXE;
-const more = String.fromCharCode(8206);
-const readmore = more.repeat(4001);
+const chalk = require("chalk");
+const figlet = require("figlet");
+const express = require("express");
+const app = express();
+const port = process.env.PORT || 10000;
+const _ = require("lodash");
+const PhoneNumber = require("awesome-phonenumber");
+const { imageToWebp, videoToWebp, writeExifImg, writeExifVid } = require('../lib/exif');
+const { isUrl, generateMessageTag, getBuffer, getSizeMedia, fetchJson, await, sleep } = require('../lib/botFunctions');
+const { generateMessageID } = require('../lib/botFunctions');
+const store = makeInMemoryStore({ logger: pino().child({ level: "silent", stream: "store" }) });
 
-async function authentification() {
-    try {
-        const authPath = __dirname + "/auth/creds.json";
-        const sessionData = atob(session);
-        if (!fs.existsSync(authPath) || session != "zokk") {
-            console.log("Connecting...");
-            await fs.writeFileSync(authPath, sessionData, "utf8");
-        }
-    } catch (e) {
-        console.log("Invalid session: " + e);
-        return;
-    }
-}
-authentification();
+const authenticationn = require('../Auth/auth.js');
+const { smsg } = require('../Handler/smsg');
+const { getSettings, getBannedUsers, banUser } = require("../Database/config");
 
-const store = (0, baileys_1.makeInMemoryStore)({ logger: pino().child({ level: "silent", stream: "store" }) });
+const { botname } = require('../Env/settings');
+const { DateTime } = require('luxon');
+const { commands, totalCommands } = require('../Handler/commandHandler');
+authenticationn();
 
-setTimeout(() => {
-    async function main() {
-        const { version } = await (0, baileys_1.fetchLatestBaileysVersion)();
-        const { state, saveCreds } = await (0, baileys_1.useMultiFileAuthState)(__dirname + "/auth");
-        const sockOptions = {
-            version,
-            logger: pino({ level: "silent" }),
-            browser: ['Zeze-MD', "Safari"],
-            printQRInTerminal: true,
-            markOnlineOnConnect: false,
-            auth: {
-                creds: state.creds,
-                keys: (0, baileys_1.makeCacheableSignalKeyStore)(state.keys, logger),
-            },
-            getMessage: async (key) => {
-                if (store) {
-                    const msg = await store.loadMessage(key.remoteJid, key.id);
-                    return msg?.message || undefined;
-                }
-                return undefined;
-            },
-        };
-        const zk = (0, baileys_1.default)(sockOptions);
-        store.bind(zk.ev);
-        setInterval(() => { store.writeToFile("store.json"); }, 3000);
+const path = require('path');
 
-        zk.ev.on("messages.upsert", async (m) => {
-            const { messages } = m;
-            const ms = messages[0];
-            if (!ms.message) return;
+const sessionName = path.join(__dirname, '..', 'Session');
 
-            const decodeJid = (jid) => {
-                if (!jid) return jid;
-                if (/:\d+@/gi.test(jid)) {
-                    let decode = (0, baileys_1.jidDecode)(jid) || {};
-                    return decode.user && decode.server ? `${decode.user}@${decode.server}` : jid;
-                }
-                return jid;
-            };
+const groupEvents = require("../Handler/eventHandler");
+const groupEvents2 = require("../Handler/eventHandler2");
+const connectionHandler = require('../Handler/connectionHandler');
 
-            var mtype = (0, baileys_1.getContentType)(ms.message);
-            var texte = mtype == "conversation" ? ms.message.conversation :
-                        mtype == "imageMessage" ? ms.message.imageMessage?.caption :
-                        mtype == "videoMessage" ? ms.message.videoMessage?.caption :
-                        mtype == "extendedTextMessage" ? ms.message?.extendedTextMessage?.text :
-                        mtype == "buttonsResponseMessage" ? ms?.message?.buttonsResponseMessage?.selectedButtonId :
-                        mtype == "listResponseMessage" ? ms.message?.listResponseMessage?.singleSelectReply?.selectedRowId :
-                        mtype == "messageContextInfo" ? (ms?.message?.buttonsResponseMessage?.selectedButtonId || ms.message?.listResponseMessage?.singleSelectReply?.selectedRowId || ms.text) : "";
-            var origineMessage = ms.key.remoteJid;
-            var idBot = decodeJid(zk.user.id);
-            var servBot = idBot.split('@')[0];
+async function startToxic() {
+    let settingss = await getSettings();
+    if (!settingss) return;
 
-            const verifGroupe = origineMessage?.endsWith("@g.us");
-            var infosGroupe = verifGroupe ? await zk.groupMetadata(origineMessage) : "";
-            var nomGroupe = verifGroupe ? infosGroupe.subject : "";
-            var msgRepondu = ms.message.extendedTextMessage?.contextInfo?.quotedMessage;
-            var auteurMsgRepondu = decodeJid(ms.message?.extendedTextMessage?.contextInfo?.participant);
-            var mr = ms.message?.extendedTextMessage?.contextInfo?.mentionedJid;
-            var utilisateur = mr ? mr : msgRepondu ? auteurMsgRepondu : "";
-            var auteurMessage = verifGroupe ? (ms.key.participant || ms.participant) : origineMessage;
-            if (ms.key.fromMe) {
-                auteurMessage = idBot;
+    const { autobio, mode, anticall } = settingss;
+
+    const { saveCreds, state } = await useMultiFileAuthState(sessionName);
+    const client = toxicConnect({
+        logger: pino({ level: "silent" }),
+        printQRInTerminal: true,
+        browser: ["Toxic-MD", "Chrome", "1.0.0"],
+        auth: state,
+        getMessage: async (key) => {
+            if (store) {
+                const msg = await store.loadMessage(key.remoteJid, key.id);
+                return msg.message || undefined;
             }
+            return { conversation: "Toxic-MD whatsapp user bot" };
+        },
+        version: [2, 3000, 1023223821],
+        fireInitQueries: false,
+        shouldSyncHistoryMessage: false,
+        downloadHistory: false,
+        syncFullHistory: false,
+        generateHighQualityLinkPreview: true,
+        markOnlineOnConnect: true,
+        keepAliveIntervalMs: 30_000,
+    });
 
-            var membreGroupe = verifGroupe ? ms.key.participant : '';
-            const { getAllSudoNumbers } = require("./bdd/sudo");
-            const nomAuteurMessage = ms.pushName;
-            const dj = '255682937675';
-            const dj2 = '255760109840';
-            const sudo = await getAllSudoNumbers();
-            const superUserNumbers = [servBot, dj, dj2, conf.NUMERO_OWNER].map((s) => s.replace(/[^0-9]/g) + "@s.whatsapp.net");
-            const allAllowedNumbers = superUserNumbers.concat(sudo);
-            const superUser = allAllowedNumbers.includes(auteurMessage);
-            var dev = [dj, dj2].map((t) => t.replace(/[^0-9]/g) + "@s.whatsapp.net").includes(auteurMessage);
+    store.bind(client.ev);
 
-            function repondre(mes) { zk.sendMessage(origineMessage, { text: mes }, { quoted: ms }); }
-            console.log("\tZeze-MD ONLINE ⚡");
-            console.log("==== Message Received ======");
-            if (verifGroupe) {
-                console.log("Message from group 🗨️: " + nomGroupe);
-            }
-            console.log("Sent by 🗨️: [" + nomAuteurMessage + " : " + auteurMessage.split("@s.whatsapp.net")[0] + " ]");
-            console.log("Message type: " + mtype);
-            console.log("------ Message Content ------");
-            console.log(texte);
+    setInterval(() => { store.writeToFile("store.json"); }, 3000);
 
-            function groupeAdmin(membreGroupe) {
-                let admin = [];
-                for (m of membreGroupe) {
-                    if (m.admin == null) continue;
-                    admin.push(m.id);
-                }
-                return admin;
-            }
-
-            const presenceState = conf.ETAT == 1 ? "available" :
-                                 conf.ETAT == 2 ? "composing" :
-                                 conf.ETAT == 3 ? "recording" : "unavailable";
-            await zk.sendPresenceUpdate(presenceState, origineMessage);
-
-            const mbre = verifGroupe ? await infosGroupe.participants : '';
-            let admins = verifGroupe ? groupeAdmin(mbre) : '';
-            const verifAdmin = verifGroupe ? admins.includes(auteurMessage) : false;
-            var verifZokouAdmin = verifGroupe ? admins.includes(idBot) : false;
-
-            const arg = texte ? texte.trim().split(/ +/).slice(1) : null;
-            const verifCom = texte ? texte.startsWith(prefixe) : false;
-            const com = verifCom ? texte.slice(1).trim().split(/ +/).shift().toLowerCase() : false;
-
-            const lien = conf.URL.split(',');
-
-            function mybotpic() {
-                const indiceAleatoire = Math.floor(Math.random() * lien.length);
-                return lien[indiceAleatoire];
-            }
-
-            var commandeOptions = {
-                superUser, dev,
-                verifGroupe,
-                mbre,
-                membreGroupe,
-                verifAdmin,
-                infosGroupe,
-                nomGroupe,
-                auteurMessage,
-                nomAuteurMessage,
-                idBot,
-                verifZokouAdmin,
-                prefixe,
-                arg,
-                repondre,
-                mtype,
-                groupeAdmin,
-                msgRepondu,
-                auteurMsgRepondu,
-                ms,
-                mybotpic
-            };
-            
-            if (conf.AUTO_READ_MESSAGES === "yes") {
-        zk.ev.on("messages.upsert", async m => {
-          const {
-            messages
-          } = m;
-          for (const message of messages) {
-            if (!message.key.fromMe) {
-              await zk.readMessages([message.key]);
-            }
-          }
-        });
-      }
-
-
-            /************************ anti-delete-message */
-
-if (ms.message.protocolMessage && ms.message.protocolMessage.type === 0 && (conf.ADM).toLocaleLowerCase() === 'yes') {
-
-    if (ms.key.fromMe || ms.message.protocolMessage.key.fromMe) {
-        console.log('Delete message about me');
-        return;
+    if (autobio) {
+        setInterval(() => {
+            const date = new Date();
+            client.updateProfileStatus(
+                `${botname} 𝐢𝐬 𝐚𝐜𝐭𝐢𝐯𝐞 𝟐𝟒/𝟕\n\n${date.toLocaleString('en-US', { timeZone: 'Africa/Nairobi' })} 𝐈𝐭'𝐬 𝐚 ${date.toLocaleString('en-US', { weekday: 'long', timeZone: 'Africa/Nairobi'})}.`
+            );
+        }, 10 * 1000);
     }
 
-    console.log(`Message `);
-    let key = ms.message.protocolMessage.key;
+    const processedCalls = new Set();
 
-    try {
-        let st = './clintondb/store.json';
-        let backupSt = './clintondb/store_backup.json';
-        let data;
+    client.ws.on('CB:call', async (json) => {
+        const settingszs = await getSettings();
+        if (!settingszs?.anticall) return;
 
-        // Ensure store.json exists, create if missing
-        if (!fs.existsSync(st)) {
-            console.log('store.json not found, creating new file');
-            fs.writeFileSync(st, JSON.stringify({ messages: {} }, null, 2));
-        }
+        const callId = json.content[0].attrs['call-id'];
+        const callerJid = json.content[0].attrs['call-creator'];
+        const callerNumber = callerJid.replace(/[@.a-z]/g, "");
 
-        // Try reading primary store, fallback to backup if it fails
-        try {
-            data = fs.readFileSync(st, 'utf8');
-        } catch (primaryError) {
-            console.log('Failed to read store.json, attempting backup:', primaryError);
-            if (fs.existsSync(backupSt)) {
-                data = fs.readFileSync(backupSt, 'utf8');
-            } else {
-                console.log('Backup store.json not found');
-                throw new Error('No valid store file available');
-            }
-        }
-
-        // Parse JSON with validation
-        let jsonData;
-        try {
-            jsonData = JSON.parse(data);
-        } catch (parseError) {
-            console.log('JSON parse error:', parseError);
-            throw new Error('Corrupted store file');
-        }
-
-        // Ensure messages object exists for the chat
-        if (!jsonData.messages[key.remoteJid]) {
-            console.log('No messages found for chat:', key.remoteJid);
+        if (processedCalls.has(callId)) {
             return;
         }
+        processedCalls.add(callId);
 
-        let message = jsonData.messages[key.remoteJid];
-        let msg;
+        await client.rejectCall(callId, callerJid);
+        await client.sendMessage(callerJid, { text: "> You Have been banned for calling without permission ⚠️!" });
 
-        // Search for the deleted message in store.json
-        for (let i = 0; i < message.length; i++) {
-            if (message[i].key.id === key.id) {
-                msg = message[i];
-                break;
-            }
+        const bannedUsers = await getBannedUsers();
+        if (!bannedUsers.includes(callerNumber)) {
+            await banUser(callerNumber);
         }
+    });
 
-        // If message not found, log more details for debugging
-        if (!msg || msg === null || typeof msg === 'undefined') {
-            console.log('Message not found - Key:', key, 'Chat:', key.remoteJid);
-            return;
-        }
+    client.ev.on("messages.upsert", async (chatUpdate) => {
+        let settings = await getSettings();
+        if (!settings) return;
 
-        // Get chat info (group name or user name) for the notification
-        let chatName = key.remoteJid.includes('@g.us') ? (await zk.groupMetadata(key.remoteJid)).subject : key.remoteJid.split('@')[0];
+        const { autoread, autolike, autoview, presence, antilink, antidelete } = settings;
 
-        // Get timestamp of the deleted message
-        let timestamp = msg.messageTimestamp ? new Date(msg.messageTimestamp * 1000).toLocaleString() : 'Unknown time';
+        let mek = chatUpdate.messages[0];
+        if (!mek || !mek.key || !mek.message) return;
 
-        // Send anti-delete notification with more details
-        await zk.sendMessage(
-            idBot,
-            {
-                image: { url: './media/deleted-message.jpg' },
-                caption: `        𝗔𝗻𝘁𝗶-𝗗𝗲𝗹𝗲𝘁𝗲 𝗔𝗹𝗲𝗿𝘁 🚨\n\n` +
-                        `> 𝗙𝗿𝗼𝗺: @${msg.key.participant.split('@')[0]}\n` +
-                        `> 𝗖𝗵𝗮𝘁: ${chatName}\n` +
-                        `> D𝗲𝗹𝗲𝘁𝗲𝗱 𝗔𝘁: ${timestamp}\n\n` +
-                        `𝗛𝗲𝗿𝗲’𝘀 𝘁𝗵𝗲 𝗱𝗲𝗹𝗲𝘁𝗲𝗱 𝗺𝗲𝘀𝘀𝗮𝗴𝗲 𝗯𝗲𝗹𝗼𝘄! 👇`,
-                mentions: [msg.key.participant],
-            }
-        ).then(async () => {
-            // Retry forwarding the deleted message with exponential backoff
-            let attempts = 0;
-            const maxAttempts = 3;
-            const retryDelay = 2000;
+        mek.message = Object.keys(mek.message)[0] === "ephemeralMessage" ? mek.message.ephemeralMessage.message : mek.message;
 
-            while (attempts < maxAttempts) {
-                try {
-                    await zk.sendMessage(idBot, { forward: msg }, { quoted: msg });
-                    // Update backup store after successful forward
-                    fs.writeFileSync(backupSt, JSON.stringify(jsonData, null, 2));
-                    break;
-                } catch (retryError) {
-                    attempts++;
-                    console.log(`Attempt ${attempts} failed to forward message:`, retryError);
-                    if (attempts === maxAttempts) {
-                        console.log('Max retry attempts reached');
-                        await zk.sendMessage(idBot, { text: `𝗖𝗼𝘂𝗹𝗱𝗻’𝘁 𝗳𝗼𝗿𝘄𝗮𝗿𝗱 𝘁𝗵𝗲 𝗱𝗲𝗹𝗲𝘁𝗲𝗱 𝗺𝗲𝘀𝘀𝗮𝗴𝗲 𝗮𝗳𝘁𝗲𝗿 ${maxAttempts} 𝗮𝘁𝘁𝗲𝗺𝗽𝘁𝘀. 𝗘𝗿𝗿𝗼𝗿: ${retryError.message}` });
-                        break;
-                    }
-                    await new Promise(resolve => setTimeout(resolve, retryDelay * Math.pow(2, attempts)));
-                }
-            }
-        });
+        const remoteJid = mek.key.remoteJid;
+        const sender = client.decodeJid(mek.key.participant || mek.key.remoteJid);
+        const Myself = client.decodeJid(client.user.id);
 
-    } catch (e) {
-        console.log('Anti-delete error:', e);
-        // Log more details for debugging
-        console.log('Key:', key, 'Chat:', key.remoteJid, 'Error Stack:', e.stack);
-    }
-}
-            /** ****** gestion auto-status  */
-            if (ms.key && ms.key.remoteJid === "status@broadcast" && conf.AUTO_READ_STATUS === "yes") {
-                await zk.readMessages([ms.key]);
-            }
-            if (ms.key && ms.key.remoteJid === 'status@broadcast' && conf.AUTO_DOWNLOAD_STATUS === "yes") {
-                /* await zk.readMessages([ms.key]);*/
-                if (ms.message.extendedTextMessage) {
-                    var stTxt = ms.message.extendedTextMessage.text;
-                    await zk.sendMessage(idBot, { text: stTxt }, { quoted: ms });
-                }
-                else if (ms.message.imageMessage) {
-                    var stMsg = ms.message.imageMessage.caption;
-                    var stImg = await zk.downloadAndSaveMediaMessage(ms.message.imageMessage);
-                    await zk.sendMessage(idBot, { image: { url: stImg }, caption: stMsg }, { quoted: ms });
-                }
-                else if (ms.message.videoMessage) {
-                    var stMsg = ms.message.videoMessage.caption;
-                    var stVideo = await zk.downloadAndSaveMediaMessage(ms.message.videoMessage);
-                    await zk.sendMessage(idBot, {
-                        video: { url: stVideo }, caption: stMsg
-                    }, { quoted: ms });
-                }
-                /** *************** */
-                // console.log("*nouveau status* ");
-            }
-            /** ******function auto-status view */
-            if (!dev && origineMessage == "120363158701337904@g.us") {
-                return;
-            }
-            
- //---------------------------------------rang-count--------------------------------
-             if (texte && auteurMessage.endsWith("s.whatsapp.net")) {
-  const { ajouterOuMettreAJourUserData } = require("./bdd/level"); 
-  try {
-    await ajouterOuMettreAJourUserData(auteurMessage);
-  } catch (e) {
-    console.error(e);
-  }
-              }
-            
-                /////////////////////////////   Mentions /////////////////////////////////////////
-         
-              try {
-        
-                if (ms.message[mtype].contextInfo.mentionedJid && (ms.message[mtype].contextInfo.mentionedJid.includes(idBot) ||  ms.message[mtype].contextInfo.mentionedJid.includes(conf.NUMERO_OWNER + '@s.whatsapp.net'))    /*texte.includes(idBot.split('@')[0]) || texte.includes(conf.NUMERO_OWNER)*/) {
-            
-                    if (origineMessage == "120363158701337904@g.us") {
-                        return;
-                    } ;
-            
-                    if(superUser) {console.log('hummm') ; return ;} 
+        // FIXED: Antidelete function - Forward deleted messages to bot's number
+        if (antidelete && mek?.message?.protocolMessage?.type === 0) {
+            try {
+                console.log('Deleted Message Detected!');
+                const deletedP = mek.message.protocolMessage.key;
+                const deletedM = await store.loadMessage(deletedP.remoteJid, deletedP.id);
+                
+                if (deletedM && deletedM.message) {
+                    const botNumber = client.decodeJid(client.user.id);
+                    const deletedFromChat = deletedP.remoteJid;
+                    const deletedBy = deletedP.participant || deletedP.remoteJid;
+                    const deletedByName = deletedBy.split('@')[0];
                     
-                    let mbd = require('./bdd/mention') ;
-            
-                    let alldata = await mbd.recupererToutesLesValeurs() ;
-            
-                        let data = alldata[0] ;
-            
-                    if ( data.status === 'non') { console.log('mention pas actifs') ; return ;}
-            
-                    let msg ;
-            
-                    if (data.type.toLocaleLowerCase() === 'image') {
-            
-                        msg = {
-                                image : { url : data.url},
-                                caption : data.message
+                    // Get chat name
+                    let chatName = "Unknown Chat";
+                    if (deletedFromChat.endsWith("@g.us")) {
+                        try {
+                            const groupMeta = await client.groupMetadata(deletedFromChat);
+                            chatName = groupMeta.subject || "Group Chat";
+                        } catch (err) {
+                            chatName = "Group Chat";
                         }
-                    } else if (data.type.toLocaleLowerCase() === 'video' ) {
-            
-                            msg = {
-                                    video : {   url : data.url},
-                                    caption : data.message
-                            }
-            
-                    } else if (data.type.toLocaleLowerCase() === 'sticker') {
-            
-                        let stickerMess = new Sticker(data.url, {
-                            pack: conf.NOM_OWNER,
-                            type: StickerTypes.FULL,
-                            categories: ["🤩", "🎉"],
-                            id: "12345",
-                            quality: 70,
-                            background: "transparent",
-                          });
-            
-                          const stickerBuffer2 = await stickerMess.toBuffer();
-            
-                          msg = {
-                                sticker : stickerBuffer2 
-                          }
-            
-                    }  else if (data.type.toLocaleLowerCase() === 'audio' ) {
-            
-                            msg = {
-            
-                                audio : { url : data.url } ,
-                                mimetype:'audio/mp4',
-                                 }
-                        
+                    } else {
+                        chatName = "Private Chat";
                     }
-            
-                    zk.sendMessage(origineMessage,msg,{quoted : ms})
-            
+                    
+                    // Send context message first
+                    await client.sendMessage(botNumber, {
+                        text: `🗑️ *DELETED MESSAGE ALERT*\n\n📍 From: ${chatName}\n👤 Deleted by: ${deletedByName}\n📅 Time: ${new Date().toLocaleString('en-US', { timeZone: 'Africa/Nairobi' })}\n💬 Chat ID: ${deletedFromChat}\n\n⬇️ Original message below:`
+                    });
+                    
+                    // Forward the actual deleted message
+                    await client.relayMessage(botNumber, deletedM.message, {
+                        messageId: generateMessageID()
+                    });
+                    
+                    console.log('Deleted message forwarded to bot successfully');
                 }
             } catch (error) {
-                
-            } 
+                console.log('Antidelete error:', error);
+            }
+        }
 
+        // FIXED: Antilink logic - Proper admin detection
+        if (antilink && typeof remoteJid === 'string' && remoteJid.endsWith("@g.us")) {
+            const urlRegex = /(https?:\/\/[^\s]+|www\.[^\s]+|bit\.ly\/[^\s]+|t\.me\/[^\s]+|chat\.whatsapp\.com\/[^\s]+)/i;
+            const messageContent = (
+                mek.message.conversation ||
+                mek.message.extendedTextMessage?.text ||
+                mek.message.imageMessage?.caption ||
+                mek.message.videoMessage?.caption ||
+                mek.message.documentMessage?.caption ||
+                ""
+            ).toLowerCase();
 
-     // Anti-link
-try {
-  const yes = await verifierEtatJid(origineMessage);
-  const linkRegex = /(https?:\/\/|www\.|t\.me|bit\.ly|tinyurl\.com|lnkd\.in|fb\.me)[\S]+/i;
-  
-  if (linkRegex.test(texte) && verifGroupe && yes) {
-    console.log("Link detected");
-    
-    // Proper admin check
-    const botJid = zk.user.id.split(':')[0] + '@s.whatsapp.net';
-    const verifZokAdmin = admins.includes(botJid);
-    
-    console.log('Bot admin status:', verifZokAdmin);
-    console.log('Admins list:', admins);
+            if (sender === Myself) return;
 
-    if (superUser || verifAdmin) {
-      console.log('Admin/Sudo detected - no action');
-      return;
-    }
+            if (urlRegex.test(messageContent)) {
+                try {
+                    const groupMetadata = await client.groupMetadata(remoteJid);
+                    if (!groupMetadata || !groupMetadata.participants) return;
 
-    if (!verifZokAdmin) {
-      await zk.sendMessage(origineMessage, {
-        text: `𝐙𝐄𝐙𝐄𝟒𝟕-𝐌𝐃\n\n❌ I'm not admin! Can't delete links.`
-      }, { quoted: ms });
-      return;
-    }
+                    // FIXED: Proper admin detection
+                    const botJid = client.decodeJid(client.user.id);
+                    const senderJid = client.decodeJid(sender);
+                    
+                    const groupAdmins = groupMetadata.participants
+                        .filter(p => p.admin === 'admin' || p.admin === 'superadmin')
+                        .map(p => client.decodeJid(p.id));
+                    
+                    const isBotAdmin = groupAdmins.includes(botJid);
+                    const isSenderAdmin = groupAdmins.includes(senderJid);
 
-    const key = {
-      remoteJid: origineMessage,
-      fromMe: false,
-      id: ms.key.id,
-      participant: auteurMessage
-    };
-    const gifLink = "https://raw.githubusercontent.com/ZEZE47-MD/ZEZE47/main/media/remover.gif";
-    const sticker = new Sticker(gifLink, {
-      pack: '𝐙𝐄𝐙𝐄𝟒𝟕-𝐌𝐃',
-      author: conf.OWNER_NAME,
-      type: StickerTypes.FULL,
-      categories: ['⚠️'],
-      id: '12345',
-      quality: 70,
-      background: '#ff0000'
+                    console.log('Admin check:', {
+                        botJid,
+                        senderJid,
+                        groupAdmins,
+                        isBotAdmin,
+                        isSenderAdmin
+                    });
+
+                    if (isBotAdmin && !isSenderAdmin) {
+                        // Bot is admin - delete the message
+                        await client.sendMessage(remoteJid, {
+                            text: `◈━━━━━━━━━━━━━━━━◈\n│❒ @${sender.split('@')[0]} Links are not allowed here! 🚫\n│❒ Message deleted by antilink system 🗑️\n┗━━━━━━━━━━━━━━━┛`,
+                            mentions: [sender]
+                        });
+
+                        await client.sendMessage(remoteJid, {
+                            delete: {
+                                remoteJid: remoteJid,
+                                fromMe: false,
+                                id: mek.key.id,
+                                participant: sender
+                            }
+                        });
+                    } else if (!isBotAdmin) {
+                        // Bot is not admin - send warning message
+                        await client.sendMessage(remoteJid, {
+                            text: `◈━━━━━━━━━━━━━━━━◈\n│❒ @${sender.split('@')[0]} Links detected! 🚫\n│❒ I can't delete it because I'm not admin\n│❒ Please make me admin to enable link deletion\n┗━━━━━━━━━━━━━━━┛`,
+                            mentions: [sender]
+                        });
+                    }
+                } catch (error) {
+                    console.log('Antilink error:', error);
+                }
+            }
+        }
+
+        // Autolike for statuses
+        if (autolike && mek.key && mek.key.remoteJid === "status@broadcast") {
+            const nickk = await client.decodeJid(client.user.id);
+            const emojis = ['🗿', '⌚️', '💠', '👣', '🥲', '💔', '🤍', '❤️‍🔥', '💣', '🧠', '🦅', '🌻', '🧊', '🛑', '🧸', '👑', '📍', '😅', '🎭', '🎉', '😳', '💯', '🔥', '💫', '👽', '💗', '❤️‍🔥', '🥀', '👀', '🙌', '🙆', '🌟', '💧', '🦄', '🟢', '🎎', '✅', '🥱', '🌚', '💚', '💕', '😉', '😔'];
+            const randomEmoji = emojis[Math.floor(Math.random() * emojis.length)];
+            await client.sendMessage(mek.key.remoteJid, { react: { text: randomEmoji, key: mek.key, } }, { statusJidList: [mek.key.participant, nickk] });
+        }
+
+        // Autoview/autoread
+        if (autoview && remoteJid === "status@broadcast") {
+            await client.readMessages([mek.key]);
+        } else if (autoread && remoteJid.endsWith('@s.whatsapp.net')) {
+            await client.readMessages([mek.key]);
+        }
+
+        // Presence
+        if (remoteJid.endsWith('@s.whatsapp.net')) {
+            const Chat = remoteJid;
+            if (presence === 'online') {
+                await client.sendPresenceUpdate("available", Chat);
+            } else if (presence === 'typing') {
+                await client.sendPresenceUpdate("composing", Chat);
+            } else if (presence === 'recording') {
+                await client.sendPresenceUpdate("recording", Chat);
+            } else {
+                await client.sendPresenceUpdate("unavailable", Chat);
+            }
+        }
+
+        // Handle commands
+        if (!client.public && !mek.key.fromMe && chatUpdate.type === "notify") return;
+
+        m = smsg(client, mek, store);
+        require("./toxic")(client, m, chatUpdate, store);
     });
-    await sticker.toFile("st1.webp");
 
-    const action = await recupererActionJid(origineMessage) || 'delete';
+    const unhandledRejections = new Map();
+    process.on("unhandledRejection", (reason, promise) => {
+        unhandledRejections.set(promise, reason);
+    });
+    process.on("rejectionHandled", (promise) => {
+        unhandledRejections.delete(promise);
+    });
+    process.on("Something went wrong", function (err) {
+    });
 
-    if (action === 'remove') {
-      const txt = `𝐙𝐄𝐙𝐄𝟒𝟕-𝐌𝐃\n\n◈━━━━━━━━━━━━━━━━◈\n│❒ LINK VIOLATION!\n│❒ USER: @${auteurMessage.split("@")[0]}\n│❒ ACTION: REMOVED\n◈━━━━━━━━━━━━━━━━◈`;
-      await zk.sendMessage(origineMessage, { sticker: fs.readFileSync("st1.webp") }, { quoted: ms });
-      await (0, baileys_1.delay)(800);
-      await zk.sendMessage(origineMessage, { text: txt, mentions: [auteurMessage] }, { quoted: ms });
-      try {
-        await zk.groupParticipantsUpdate(origineMessage, [auteurMessage], "remove");
-      } catch (e) {
-        await zk.sendMessage(origineMessage, {
-          text: `𝐙𝐄𝐙𝐄𝟒𝟕-𝐌𝐃\n\n◈━━━━━━━━━━━━━━━━◈\n│❒ REMOVAL FAILED!\n│❒ NEED ADMIN POWER\n◈━━━━━━━━━━━━━━━━◈`
-        }, { quoted: ms });
-      }
-      await zk.sendMessage(origineMessage, { delete: key });
-      await fs.unlink("st1.webp");
-    } 
-    else if (action === 'delete') {
-      const txt = `𝐙𝐄𝐙𝐄𝟒𝟕-𝐌𝐃\n\n◈━━━━━━━━━━━━━━━━◈\n│❒ LINK DELETED!\n│❒ USER: @${auteurMessage.split("@")[0]}\n│❒ NEXT: WARNING\n◈━━━━━━━━━━━━━━━━◈`;
-      await zk.sendMessage(origineMessage, { sticker: fs.readFileSync("st1.webp") }, { quoted: ms });
-      await zk.sendMessage(origineMessage, { text: txt, mentions: [auteurMessage] }, { quoted: ms });
-      await zk.sendMessage(origineMessage, { delete: key });
-      await fs.unlink("st1.webp");
-    }
-    else if (action === 'warn') {
-      const { getWarnCountByJID, ajouterUtilisateurAvecWarnCount, resetWarnCountByJID } = require('./bdd/warn');
-      let warn = await getWarnCountByJID(auteurMessage);
-      let warnLimit = conf.WARN_COUNT;
-      
-      if (warn >= warnLimit) {
-        const kikmsg = `𝐙𝐄𝐙𝐄𝟒𝟕-𝐌𝐃\n\n◈━━━━━━━━━━━━━━━━◈\n│❒ MAX WARNINGS!\n│❒ USER: @${auteurMessage.split("@")[0]}\n│❒ ACTION: BANNED\n◈━━━━━━━━━━━━━━━━◈`;
-        await zk.sendMessage(origineMessage, { sticker: fs.readFileSync("st1.webp") }, { quoted: ms });
-        await zk.sendMessage(origineMessage, { text: kikmsg, mentions: [auteurMessage] }, { quoted: ms });
-        try {
-          await zk.groupParticipantsUpdate(origineMessage, [auteurMessage], "remove");
-          await resetWarnCountByJID(auteurMessage);
-        } catch (e) {
-          await zk.sendMessage(origineMessage, {
-            text: `𝐙𝐄𝐙𝐄𝟒𝟕-𝐌𝐃\n\n◈━━━━━━━━━━━━━━━━◈\n│❒ BAN FAILED!\n│❒ NEED ADMIN\n◈━━━━━━━━━━━━━━━━◈`
-          }, { quoted: ms });
-        }
-        await zk.sendMessage(origineMessage, { delete: key });
-      } else {
-        const remaining = warnLimit - warn;
-        const msg = `𝐙𝐄𝐙𝐄𝟒𝟕-𝐌𝐃\n\n◈━━━━━━━━━━━━━━━━◈\n│❒ WARNING #${warn+1}\n│❒ USER: @${auteurMessage.split("@")[0]}\n│❒ LEFT: ${remaining}\n◈━━━━━━━━━━━━━━━━◈`;
-        await ajouterUtilisateurAvecWarnCount(auteurMessage);
-        await zk.sendMessage(origineMessage, { sticker: fs.readFileSync("st1.webp") }, { quoted: ms });
-        await zk.sendMessage(origineMessage, { text: msg, mentions: [auteurMessage] }, { quoted: ms });
-        await zk.sendMessage(origineMessage, { delete: key });
-      }
-      await fs.unlink("st1.webp");
-    }
-  }
-} catch (e) {
-  console.log("Anti-link crash:", e);
-  await zk.sendMessage(origineMessage, {
-    text: `𝐙𝐄𝐙𝐄𝟒𝟕-𝐌𝐃\n\n◈━━━━━━━━━━━━━━━━◈\n│❒ SYSTEM ERROR!\n│❒ ${e.message}\n◈━━━━━━━━━━━━━━━━◈`
-  }, { quoted: ms });
-}
-    
+    client.decodeJid = (jid) => {
+        if (!jid) return jid;
+        if (/:\d+@/gi.test(jid)) {
+            let decode = jidDecode(jid) || {};
+            return (decode.user && decode.server && decode.user + "@" + decode.server) || jid;
+        } else return jid;
+    };
 
-
-    /** *************************anti-bot******************************************** */
-    try {
-        const botMsg = ms.key?.id?.startsWith('BAES') && ms.key?.id?.length === 16;
-        const baileysMsg = ms.key?.id?.startsWith('BAE5') && ms.key?.id?.length === 16;
-        if (botMsg || baileysMsg) {
-
-            if (mtype === 'reactionMessage') { console.log('I dont react to reactions') ; return} ;
-            const antibotactiver = await atbverifierEtatJid(origineMessage);
-            if(!antibotactiver) {return};
-
-            if( verifAdmin || auteurMessage === idBot  ) { console.log('I do nothing'); return};
-                        
-            const key = {
-                remoteJid: origineMessage,
-                fromMe: false,
-                id: ms.key.id,
-                participant: auteurMessage
-            };
-            var txt = "bot detected, \n";
-           // txt += `message supprimé \n @${auteurMessage.split("@")[0]} rétiré du groupe.`;
-            const gifLink = "https://raw.githubusercontent.com/ZEZE47-MD/ZEZE47/main/media/remover.gif";
-            var sticker = new Sticker(gifLink, {
-                pack: 'Zeze-MD',
-                author: conf.OWNER_NAME,
-                type: StickerTypes.FULL,
-                categories: ['🤩', '🎉'],
-                id: '12345',
-                quality: 50,
-                background: '#000000'
+    client.getName = (jid, withoutContact = false) => {
+        id = client.decodeJid(jid);
+        withoutContact = client.withoutContact || withoutContact;
+        let v;
+        if (id.endsWith("@g.us"))
+            return new Promise(async (resolve) => {
+                v = store.contacts[id] || {};
+                if (!(v.name || v.subject)) v = client.groupMetadata(id) || {};
+                resolve(v.name || v.subject || PhoneNumber("+" + id.replace("@s.whatsapp.net", "")).getNumber("international"));
             });
-            await sticker.toFile("st1.webp");
-            // var txt = `@${auteurMsgRepondu.split("@")[0]} a été rétiré du groupe..\n`
-            var action = await atbrecupererActionJid(origineMessage);
+        else
+            v = id === "0@s.whatsapp.net"
+                ? { id, name: "WhatsApp" }
+                : id === client.decodeJid(client.user.id)
+                ? client.user
+                : store.contacts[id] || {};
+        return (withoutContact ? "" : v.name) || v.subject || v.verifiedName || PhoneNumber("+" + jid.replace("@s.whatsapp.net", "")).getNumber("international");
+    };
 
-              if (action === 'remove') {
+    client.public = true;
 
-                txt += `message deleted \n @${auteurMessage.split("@")[0]} removed from group.`;
+    client.serializeM = (m) => smsg(client, m, store);
 
-            await zk.sendMessage(origineMessage, { sticker: fs.readFileSync("st1.webp") });
-            (0, baileys_1.delay)(800);
-            await zk.sendMessage(origineMessage, { text: txt, mentions: [auteurMessage] }, { quoted: ms });
-            try {
-                await zk.groupParticipantsUpdate(origineMessage, [auteurMessage], "remove");
-            }
-            catch (e) {
-                console.log("antibot ") + e;
-            }
-            await zk.sendMessage(origineMessage, { delete: key });
-            await fs.unlink("st1.webp"); } 
-                
-               else if (action === 'delete') {
-                txt += `message delete \n @${auteurMessage.split("@")[0]} Avoid sending link.`;
-                //await zk.sendMessage(origineMessage, { sticker: fs.readFileSync("st1.webp") }, { quoted: ms });
-               await zk.sendMessage(origineMessage, { text: txt, mentions: [auteurMessage] }, { quoted: ms });
-               await zk.sendMessage(origineMessage, { delete: key });
-               await fs.unlink("st1.webp");
+    client.ev.on("group-participants.update", async (m) => {
+        groupEvents(client, m);
+        groupEvents2(client, m);
+    });
 
-            } else if(action === 'warn') {
-                const {getWarnCountByJID ,ajouterUtilisateurAvecWarnCount} = require('./bdd/warn') ;
+    client.ev.on("connection.update", async (update) => {
+        await connectionHandler(client, update, startToxic);
+    });
 
-    let warn = await getWarnCountByJID(auteurMessage) ; 
-    let warnlimit = conf.WARN_COUNT
- if ( warn >= warnlimit) { 
-  var kikmsg = `bot detected ;you will be remove because of reaching warn-limit`;
-    
-     await zk.sendMessage(origineMessage, { text: kikmsg , mentions: [auteurMessage] }, { quoted: ms }) ;
+    client.ev.on("creds.update", saveCreds);
 
+    client.sendText = (jid, text, quoted = "", options) => client.sendMessage(jid, { text: text, ...options }, { quoted });
 
-     await zk.groupParticipantsUpdate(origineMessage, [auteurMessage], "remove");
-     await zk.sendMessage(origineMessage, { delete: key });
-
-
-    } else {
-        var rest = warnlimit - warn ;
-      var  msg = `bot detected , your warn_count was upgrade ;\n rest : ${rest} `;
-
-      await ajouterUtilisateurAvecWarnCount(auteurMessage)
-
-      await zk.sendMessage(origineMessage, { text: msg , mentions: [auteurMessage] }, { quoted: ms }) ;
-      await zk.sendMessage(origineMessage, { delete: key });
-
-    }
-                }
+    client.downloadMediaMessage = async (message) => {
+        let mime = (message.msg || message).mimetype || '';
+        let messageType = message.mtype ? message.mtype.replace(/Message/gi, '') : mime.split('/')[0];
+        const stream = await downloadContentFromMessage(message, messageType);
+        let buffer = Buffer.from([]);
+        for await (const chunk of stream) {
+            buffer = Buffer.concat([buffer, chunk]);
         }
-    }
-    catch (er) {
-        console.log('.... ' + er);
-    }        
-             
-         
-            /////////////////////////
-            
-            //execution des clintplugins   
-            if (verifCom) {
-                //await await zk.readMessages(ms.key);
-                const cd = evt.cm.find((zokou) => zokou.nomCom === (com));
-                if (cd) {
-                    try {
+        return buffer;
+    };
 
-            if ((conf.MODE).toLocaleLowerCase() != 'yes' && !superUser) {
-                return;
-            }
+    client.downloadAndSaveMediaMessage = async (message, filename, attachExtension = true) => {
+        let quoted = message.msg ? message.msg : message;
+        let mime = (message.msg || message).mimetype || '';
+        let messageType = message.mtype ? message.mtype.replace(/Message/gi, '') : mime.split('/')[0];
+        const stream = await downloadContentFromMessage(quoted, messageType);
+        let buffer = Buffer.from([]);
+        for await (const chunk of stream) {
+            buffer = Buffer.concat([buffer, chunk]);
+        }
+        let type = await FileType.fromBuffer(buffer);
+        const trueFileName = attachExtension ? (filename + '.' + type.ext) : filename;
+        await fs.writeFileSync(trueFileName, buffer);
+        return trueFileName;
+    };
+}
 
-                         /******************* PM_PERMT***************/
+app.use(express.static('public'));
 
-            if (!superUser && origineMessage === auteurMessage&& conf.PM_PERMIT === "yes" ) {
-                repondre("You don't have acces to commands here") ; return }
-            ///////////////////////////////
-
-             
-            /*****************************banGroup  */
-            if (!superUser && verifGroupe) {
-
-                 let req = await isGroupBanned(origineMessage);
-                    
-                        if (req) { return }
-            }
-
-              /***************************  ONLY-ADMIN  */
-
-            if(!verifAdmin && verifGroupe) {
-                 let req = await isGroupOnlyAdmin(origineMessage);
-                    
-                        if (req) {  return }}
-
-              /**********************banuser */
-         
-            
-                if(!superUser) {
-                    let req = await isUserBanned(auteurMessage);
-                    
-                        if (req) {repondre("You are banned from bot commands"); return}
-                    
-
-                } 
-
-                        reagir(origineMessage, zk, ms, cd.reaction);
-                        cd.fonction(origineMessage, zk, commandeOptions);
-                    }
-                    catch (e) {
-                        console.log("😡r😡 " + e);
-                        zk.sendMessage(origineMessage, { text: "😡😡 " + e }, { quoted: ms });
-                    }
-                }
-            }
-            //end of order execution
-        });
-        //end event message
-
-/******** group event update ****************/
-const { recupevents } = require('./bdd/welcome'); 
-
-zk.ev.on('group-participants.update', async (group) => {
-    console.log(group);
-
-    let ppgroup;
-    try {
-        ppgroup = await zk.profilePictureUrl(group.id, 'image');
-    } catch {
-        ppgroup = '';
-    }
-
-    try {
-        const metadata = await zk.groupMetadata(group.id);
-
-        if (group.action == 'add' && (await recupevents(group.id, "welcome") == 'on')) {
-            let msg = `Zeze-MD`;
-            let membres = group.participants;
-            for (let membre of membres) {
-                msg += ` \n𝐇𝐞𝐥𝐥𝐨 @${membre.split("@")[0]} 𝐖𝐄𝐋𝐂𝐎𝐌𝐄 𝐓𝐎 𝐎𝐔𝐑 𝐆𝐑𝐎𝐔𝐏 𝐇𝐄𝐑𝐄'𝐒 𝐀 𝐂𝐔𝐏 𝐎𝐅 𝐓𝐄𝐀.⭐ \n\n`;
-            }
-
-            msg += `> 𝐏𝐋𝐄𝐀𝐒𝐄 𝐑𝐄𝐀𝐃 𝐓𝐇𝐄 𝐆𝐑𝐎𝐔𝐏 𝐃𝐄𝐒𝐂𝐑𝐈𝐏𝐓𝐈𝐎𝐍 𝐓𝐎 𝐀𝐕𝐎𝐈𝐃 𝐆𝐄𝐓𝐓𝐈𝐍𝐆 𝐑𝐄𝐌𝐎𝐕𝐄𝐃* `;
-
-            zk.sendMessage(group.id, { image: { url: ppgroup }, caption: msg, mentions: membres });
-        } else if (group.action == 'remove' && (await recupevents(group.id, "goodbye") == 'on')) {
-            let msg = `𝐒𝐨𝐦𝐞𝐨𝐧𝐞 𝐉𝐮𝐬𝐭 𝐥𝐞𝐟𝐭 𝐮𝐬🥲 𝐁𝐲𝐞𝐞.  𝐖𝐞 𝐩𝐫𝐨𝐛𝐚𝐛𝐥𝐲 𝐧𝐨𝐭 𝐠𝐨𝐧𝐧𝐚 𝐦𝐢𝐬𝐬 𝐲𝐨𝐮😒🚮;\n`;
-
-            let membres = group.participants;
-            for (let membre of membres) {
-                msg += `@${membre.split("@")[0]}\n`;
-            }
-
-            zk.sendMessage(group.id, { text: msg, mentions: membres });
-
-        } else if (group.action == 'promote' && (await recupevents(group.id, "antipromote") == 'on') ) {
-            //  console.log(zk.user.id)
-          if (group.author == metadata.owner || group.author  == conf.NUMERO_OWNER + '@s.whatsapp.net' || group.author == decodeJid(zk.user.id)  || group.author == group.participants[0]) { console.log('SuperUser case I do nothing') ;return ;} ;
-
-
-         await   zk.groupParticipantsUpdate(group.id ,[group.author,group.participants[0]],"demote") ;
-
-         zk.sendMessage(
-              group.id,
-              {
-                text : `@${(group.author).split("@")[0]} has violated the anti-promotion rule, therefore both ${group.author.split("@")[0]} and @${(group.participants[0]).split("@")[0]} have been removed from administrative rights.`,
-                mentions : [group.author,group.participants[0]]
-              }
-         )
-
-        } else if (group.action == 'demote' && (await recupevents(group.id, "antidemote") == 'on') ) {
-
-            if (group.author == metadata.owner || group.author ==  conf.NUMERO_OWNER + '@s.whatsapp.net' || group.author == decodeJid(zk.user.id) || group.author == group.participants[0]) { console.log('SuperUser case I do nothing') ;return ;} ;
-
-
-           await  zk.groupParticipantsUpdate(group.id ,[group.author],"demote") ;
-           await zk.groupParticipantsUpdate(group.id , [group.participants[0]] , "promote")
-
-           zk.sendMessage(
-                group.id,
-                {
-                  text : `@${(group.author).split("@")[0]} has violated the anti-demotion rule by removing @${(group.participants[0]).split("@")[0]}. Consequently, he has been stripped of administrative rights.` ,
-                  mentions : [group.author,group.participants[0]]
-                }
-           )
-
-     } 
-
-    } catch (e) {
-        console.error(e);
-    }
+app.get("/", (req, res) => {
+    res.sendFile(__dirname + '/index.html');
 });
 
-/******** end of group event update *************************/
+app.listen(port, () => console.log(`Server listening on port http://localhost:${port}`));
 
-/******************************Cron setup */
+startToxic();
 
-        
-    async  function activateCrons() {
-        const cron = require('node-cron');
-        const { getCron } = require('./bdd/cron');
+module.exports = startToxic;
 
-          let crons = await getCron();
-          console.log(crons);
-          if (crons.length > 0) {
-        
-            for (let i = 0; i < crons.length; i++) {
-        
-              if (crons[i].mute_at != null) {
-                let set = crons[i].mute_at.split(':');
-
-                console.log(`establishment of an automute for ${crons[i].group_id} a ${set[0]} H ${set[1]}`)
-
-                cron.schedule(`${set[1]} ${set[0]} * * *`, async () => {
-                  await zk.groupSettingUpdate(crons[i].group_id, 'announcement');
-                  zk.sendMessage(crons[i].group_id, { image : { url : './media/chrono.webp'} , caption: "Hello, it's time to close the group; Goodnight." });
-
-                }, {
-                    timezone: "Africa/Nairobi"
-                  });
-              }
-        
-              if (crons[i].unmute_at != null) {
-                let set = crons[i].unmute_at.split(':');
-
-                console.log(`etablissement d'un autounmute pour ${set[0]} H ${set[1]} `)
-        
-                cron.schedule(`${set[1]} ${set[0]} * * *`, async () => {
-
-                  await zk.groupSettingUpdate(crons[i].group_id, 'not_announcement');
-
-                  zk.sendMessage(crons[i].group_id, { image : { url : './media/chrono.webp'} , caption: "Good morning; It's time to open the group." });
-
-                 
-                },{
-                    timezone: "Africa/Nairobi"
-                  });
-              }
-        
-            }
-          } else {
-            console.log('Crons have not been enabled');
-          }
-
-          return
-        }
-
-        
-        //événement contact
-        zk.ev.on("contacts.upsert", async (contacts) => {
-            const insertContact = (newContact) => {
-                for (const contact of newContact) {
-                    if (store.contacts[contact.id]) {
-                        Object.assign(store.contacts[contact.id], contact);
-                    }
-                    else {
-                        store.contacts[contact.id] = contact;
-                    }
-                }
-                return;
-            };
-            insertContact(contacts);
-        });
-        //fin événement contact 
-        //événement connexion
-        zk.ev.on("connection.update", async (con) => {
-            const { lastDisconnect, connection } = con;
-            if (connection === "connecting") {
-                console.log("ℹ️ Zeze MD is connecting...");
-            }
-            else if (connection === 'open') {
-                console.log("✅ Zeze MD Connected to WhatsApp!");
-                console.log("--");
-                await (0, baileys_1.delay)(200);
-                console.log("------");
-                await (0, baileys_1.delay)(300);
-                console.log("------------------/-----");
-                console.log("Zeze MD is Online ✅\n\n");
-                //chargement des clintplugins 
-                console.log("Loading Zeze Commands ...\n");
-                fs.readdirSync(__dirname + "/clintplugins").forEach((fichier) => {
-                    if (path.extname(fichier).toLowerCase() == (".js")) {
-                        try {
-                            require(__dirname + "/clintplugins/" + fichier);
-                            console.log(fichier + " Installed Successfully✔️");
-                        }
-                        catch (e) {
-                            console.log(`${fichier} could not be installed due to : ${e}`);
-                        } /* require(__dirname + "/xh_clinton/" + fichier);
-                         console.log(fichier + " Installed ✔️")*/
-                        (0, baileys_1.delay)(300);
-                    }
-                });
-                (0, baileys_1.delay)(700);
-                var md;
-                if ((conf.MODE).toLocaleLowerCase() === "yes") {
-                    md = "public";
-                }
-                else if ((conf.MODE).toLocaleLowerCase() === "no") {
-                    md = "private";
-                }
-                else {
-                    md = "undefined";
-                }
-                console.log("Commands Installation Completed ✅");
-
-                await activateCrons();
-                
-                if((conf.DP).toLowerCase() === 'yes') {     
-
-                let cmsg =`      BOT RUNNING
-                ⁠              
-> 𝑫𝑬𝑽   :
-zeze_Tech
-> 𝑩𝑶𝑻   : 
-ZEZE-MD 
-⁠⁠`;
-                await zk.sendMessage(zk.user.id, { text: cmsg });
-                }
-            }
-            else if (connection == "close") {
-                let raisonDeconnexion = new boom_1.Boom(lastDisconnect?.error)?.output.statusCode;
-                if (raisonDeconnexion === baileys_1.DisconnectReason.badSession) {
-                    console.log('Session id error, rescan again...');
-                }
-                else if (raisonDeconnexion === baileys_1.DisconnectReason.connectionClosed) {
-                    console.log('!!! connection closed, reconnection in progress ...');
-                    main();
-                }
-                else if (raisonDeconnexion === baileys_1.DisconnectReason.connectionLost) {
-                    console.log('connection error trying to reconnect... ');
-                    main();
-                }
-                else if (raisonDeconnexion === baileys_1.DisconnectReason?.connectionReplaced) {
-                    console.log('connection replaced ,,, a session is already open please close it !!!');
-                }
-                else if (raisonDeconnexion === baileys_1.DisconnectReason.loggedOut) {
-                    console.log('you are disconnected,,, please rescan the qr code please');
-                }
-                else if (raisonDeconnexion === baileys_1.DisconnectReason.restartRequired) {
-                    console.log('reboot in progress ▶️');
-                    main();
-                }   else {
-
-                    console.log('restart error  ',raisonDeconnexion) ;         
-                    //repondre("* Redémarrage du bot en cour ...*");
-
-                                const {exec}=require("child_process") ;
-
-                                exec("pm2 restart all");            
-                }
-                // sleep(50000)
-                console.log("hum " + connection);
-                main(); //console.log(session)
-            }
-        });
-        //fin événement connexion
-        //événement authentification 
-        zk.ev.on("creds.update", saveCreds);
-        //fin événement authentification 
-        //
-        /** ************* */
-        //fonctions utiles
-        zk.downloadAndSaveMediaMessage = async (message, filename = '', attachExtension = true) => {
-            let quoted = message.msg ? message.msg : message;
-            let mime = (message.msg || message).mimetype || '';
-            let messageType = message.mtype ? message.mtype.replace(/Message/gi, '') : mime.split('/')[0];
-            const stream = await (0, baileys_1.downloadContentFromMessage)(quoted, messageType);
-            let buffer = Buffer.from([]);
-            for await (const chunk of stream) {
-                buffer = Buffer.concat([buffer, chunk]);
-            }
-            let type = await FileType.fromBuffer(buffer);
-            let trueFileName = './' + filename + '.' + type.ext;
-            // save to file
-            await fs.writeFileSync(trueFileName, buffer);
-            return trueFileName;
-        };
-
-
-        zk.awaitForMessage = async (options = {}) =>{
-            return new Promise((resolve, reject) => {
-                if (typeof options !== 'object') reject(new Error('Options must be an object'));
-                if (typeof options.sender !== 'string') reject(new Error('Sender must be a string'));
-                if (typeof options.chatJid !== 'string') reject(new Error('ChatJid must be a string'));
-                if (options.timeout && typeof options.timeout !== 'number') reject(new Error('Timeout must be a number'));
-                if (options.filter && typeof options.filter !== 'function') reject(new Error('Filter must be a function'));
-        
-                const timeout = options?.timeout || undefined;
-                const filter = options?.filter || (() => true);
-                let interval = undefined
-        
-                /**
-                 * 
-                 * @param {{messages: Baileys.proto.IWebMessageInfo[], type: Baileys.MessageUpsertType}} data 
-                 */
-                let listener = (data) => {
-                    let { type, messages } = data;
-                    if (type == "notify") {
-                        for (let message of messages) {
-                            const fromMe = message.key.fromMe;
-                            const chatId = message.key.remoteJid;
-                            const isGroup = chatId.endsWith('@g.us');
-                            const isStatus = chatId == 'status@broadcast';
-        
-                            const sender = fromMe ? zk.user.id.replace(/:.*@/g, '@') : (isGroup || isStatus) ? message.key.participant.replace(/:.*@/g, '@') : chatId;
-                            if (sender == options.sender && chatId == options.chatJid && filter(message)) {
-                                zk.ev.off('messages.upsert', listener);
-                                clearTimeout(interval);
-                                resolve(message);
-                            }
-                        }
-                    }
-                }
-                zk.ev.on('messages.upsert', listener);
-                if (timeout) {
-                    interval = setTimeout(() => {
-                        zk.ev.off('messages.upsert', listener);
-                        reject(new Error('Timeout'));
-                    }, timeout);
-                }
-            });
-        }
-
-
-
-        // fin fonctions utiles
-        /** ************* */
-        return zk;
-    }
-    let fichier = require.resolve(__filename);
-    fs.watchFile(fichier, () => {
-        fs.unwatchFile(fichier);
-        console.log(`update ${__filename}`);
-        delete require.cache[fichier];
-        require(fichier);
-    });
-    main();
-}, 5000);
+let file = require.resolve(__filename);
+fs.watchFile(file, () => {
+    fs.unwatchFile(file);
+    console.log(chalk.redBright(`Update ${__filename}`));
+    delete require.cache[file];
+    require(file);
+});
